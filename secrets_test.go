@@ -36,7 +36,6 @@ func TestSecretsBlocks(t *testing.T) {
 		{"read .env", fileTool("Read", testCwd+"/.env"), strict},
 		{"read .env.local", fileTool("Read", testCwd+"/.env.local"), strict},
 		{"edit prod.env", fileTool("Edit", "config/prod.env"), strict},
-		{"write sops file", fileTool("Write", "deploy/secrets.sops.yaml"), strict},
 		{"sops key dir", fileTool("Read", "~/.config/sops/age/keys.txt"), strict},
 		{"grep tool on .env", grepTool(".env", ""), strict},
 		{"cat .env", bash("cat .env"), strict},
@@ -44,7 +43,6 @@ func TestSecretsBlocks(t *testing.T) {
 		{"env-file flag", bash("node --env-file=.env.local scripts/seed.js"), strict},
 		{"redirect into .env", bash("echo X=1 >> .env"), strict},
 		{"sops dir in bash", bash("cat ~/.config/sops/age/keys.txt"), strict},
-		{"sops file in bash", bash("cat deploy/secrets.sops.yaml"), strict},
 
 		// --allow .env.development opens that name and nothing near it.
 		{"allow does not open .env.local", fileTool("Read", ".env.local"), devAllow},
@@ -95,6 +93,12 @@ func TestSecretsAllows(t *testing.T) {
 		{"example in bash", bash("cp .env.example apps/web/.env.example"), strict},
 		{"ENV glob is not a file", bash(`rg "NODE_ENV.*" src`), strict},
 		{"grep tool unrelated glob", grepTool("", "*.ts"), strict},
+
+		// sops files hold ciphertext; only decrypting them leaks.
+		{"read sops file", fileTool("Read", "secrets/services.sops.yaml"), strict},
+		{"diff sops file", bash("git diff -- secrets/services.sops.yaml"), strict},
+		{"commit sops file", bash("git commit -m 'add key' -- secrets/x.sops.yaml"), strict},
+		{"sops glob", bash("git log --stat -- '*.sops.*'"), strict},
 
 		// The exempt name itself, through every tool.
 		{"read allowed", fileTool("Read", testCwd+"/.env.development"), devAllow},

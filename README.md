@@ -6,7 +6,7 @@ hook is a subcommand:
 | hook | what it stops |
 |---|---|
 | [`wide-search`](#wide-search) | searches that sweep the whole disk or your home directory |
-| [`secrets`](#secrets) | reading or writing `.env` and sops files, whichever tool the agent uses |
+| [`secrets`](#secrets) | reading or writing `.env` files and sops age keys, whichever tool the agent uses |
 
 Both run in a few milliseconds and read the hook payload on stdin. Shell commands are read with a
 real shell parser, [mvdan.cc/sh](https://github.com/mvdan/sh) — the one behind `shfmt` — so quoting,
@@ -162,8 +162,10 @@ through an earlier implementation.
 
 ## secrets
 
-Keeps the agent out of secret files: `.env`, `.env.*`, `*.env`, `*.sops.*`, and everything under
-`~/.config/sops`. `.env.example`, `.sample`, `.template`, `.dist`, `.schema` and `.d.ts` are not
+Keeps the agent out of secret files: `.env`, `.env.*`, `*.env`, and everything under
+`~/.config/sops`. sops-encrypted files (`*.sops.*`) are deliberately open: they hold ciphertext,
+so reading or diffing one reveals nothing — decrypting does, and `sops -d` / `sops exec-env` belong
+in `permissions.deny`. `.env.example`, `.sample`, `.template`, `.dist`, `.schema` and `.d.ts` are not
 secrets. It checks the path of `Read`, `Edit`, `Write` and `NotebookEdit`, the `path` and `glob` of
 `Grep`, the `path` of `Glob`, and every file a shell command names — in any word the parser finds:
 arguments, assignments, redirect targets, here-document bodies, loop lists, substitutions. A command

@@ -1,7 +1,11 @@
 package main
 
-// secrets: keep the agent out of secret files — .env files and sops-encrypted
-// files — whichever tool it reaches for.
+// secrets: keep the agent out of secret files — .env files and the sops age
+// keys under ~/.config/sops — whichever tool it reaches for.
+//
+// sops-encrypted files (*.sops.*) are not secret: they hold ciphertext, and
+// reading or diffing one reveals nothing. Decrypting one is what leaks, and
+// that is a command (sops -d, sops exec-env), refused by permission rules.
 //
 // A deny rule in permissions cannot do this well: Read(...) deny rules make
 // Claude Code's Bash analyzer prompt on any command that touches a directory
@@ -31,7 +35,7 @@ import (
 
 // secretBasename matches file names that are always secrets. Word characters
 // are Unicode letters and digits, as they are to isWordRune.
-var secretBasename = regexp.MustCompile(`^(\.env|\.env\.[\p{L}\p{N}_.-]+|[\p{L}\p{N}_.-]+\.env|[\p{L}\p{N}_.-]+\.sops\.[\p{L}\p{N}_.-]+)\n?$`)
+var secretBasename = regexp.MustCompile(`^(\.env|\.env\.[\p{L}\p{N}_.-]+|[\p{L}\p{N}_.-]+\.env)\n?$`)
 
 // safeSuffix marks .env variants that hold no secrets.
 var safeSuffix = regexp.MustCompile(`\.(example|sample|template|dist|schema|d\.ts)\n?$`)
@@ -53,7 +57,7 @@ var runtimeEnvObjects = map[string]bool{
 var globProbes = []string{
 	".env", ".env.local", ".env.production", ".env.staging", ".env.test",
 	".env.development", ".env.development.local", ".env.production.local",
-	"prod.env", "secrets.sops.yaml", "secrets.sops.json",
+	"prod.env",
 }
 
 type secretsConfig struct {
@@ -172,28 +176,6 @@ var tokenAlts = []tokenAlt{
 			return 0, false
 		}
 		return j + 4, true
-	},
-	// secrets.sops.yaml
-	func(rs []rune, i int) (int, bool) {
-		r := i
-		for r < len(rs) && (isWordOrHyphen(rs[r]) || rs[r] == '.') {
-			r++
-		}
-		run := string(rs[i:r])
-		k := strings.LastIndex(run, ".sops.")
-		if k < 1 {
-			return 0, false
-		}
-		tail := []rune(run[k+len(".sops."):])
-		if len(tail) == 0 {
-			return 0, false
-		}
-		for _, c := range tail {
-			if !isWordOrHyphen(c) {
-				return 0, false
-			}
-		}
-		return r, true
 	},
 	// .config/sops, .config/sops/age/keys.txt
 	func(rs []rune, i int) (int, bool) {
@@ -522,7 +504,7 @@ func secretsReason(in hookIn, hits []string, cfg secretsConfig) string {
 		fmt.Fprintf(&b, "%s on a secret file is blocked by the nkt-cc-hooks secrets hook: %s. ",
 			in.ToolName, strings.Join(hits, ", "))
 	}
-	b.WriteString("Do not read or write .env or sops files; ask the user for the value you need.")
+	b.WriteString("Do not read or write .env files or sops keys; ask the user for the value you need.")
 	if len(cfg.allow) > 0 {
 		names := make([]string, 0, len(cfg.allow))
 		for n := range cfg.allow {
