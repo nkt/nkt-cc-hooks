@@ -1,7 +1,8 @@
 package main
 
-// secrets: keep the agent out of secret files — .env files and the sops age
-// keys under ~/.config/sops — whichever tool it reaches for.
+// secrets: keep the agent out of secret files — .env files, the sops age
+// keys under ~/.config/sops, and the credentials in the home directory
+// (homesecrets.go) — whichever tool it reaches for.
 //
 // sops-encrypted files (*.sops.*) are not secret: they hold ciphertext, and
 // reading or diffing one reveals nothing. Decrypting one is what leaks, and
@@ -330,7 +331,7 @@ func decideSecrets(in hookIn, home string, cfg secretsConfig) []string {
 		if path == "" {
 			path = in.ToolInput.NotebookPath
 		}
-		if isSecretPath(path, home, cfg) {
+		if isSecretPath(path, home, cfg) || fileHomeSecret(path, in.Cwd, home) {
 			return []string{path}
 		}
 		return nil
@@ -343,13 +344,21 @@ func decideSecrets(in hookIn, home string, cfg secretsConfig) []string {
 				return []string{in.ToolInput.Glob}
 			}
 		}
+		// Glob lists names, and names are not secret; Grep reads every file it walks.
+		if in.ToolName == "Grep" && searchHomeSecret(in.ToolInput.Path, in.Cwd, home) {
+			path := in.ToolInput.Path
+			if path == "" {
+				path = in.Cwd
+			}
+			return []string{path}
+		}
 		return nil
 	}
 	cmd, ok := in.shellCommand()
 	if !ok {
 		return nil
 	}
-	hits := shellSecrets(cmd, cfg)
+	hits := append(shellSecrets(cmd, cfg), shellHomeSecrets(cmd, in.Cwd, home)...)
 	sort.Strings(hits)
 	return dedupe(hits)
 }
@@ -435,8 +444,10 @@ func listingWords(f *syntax.File) map[*syntax.Word]bool {
 		}
 		switch n := n.(type) {
 		case *syntax.CallExpr:
-			if len(n.Args) > 0 && listingCmds[commandName(wordText(n.Args[0]))] {
-				for _, w := range n.Args[1:] {
+			// `command ls`, `sudo ls`: the listing is whatever the wrappers run.
+			raw := callArgs(n)
+			if args := unwrap(raw); len(args) > 0 && listingCmds[commandName(args[0])] {
+				for _, w := range n.Args[len(raw)-len(args)+1:] {
 					exempt[w] = true
 				}
 			}
@@ -498,13 +509,20 @@ func dedupe(sorted []string) []string {
 func secretsReason(in hookIn, hits []string, cfg secretsConfig) string {
 	var b strings.Builder
 	if _, ok := in.shellCommand(); ok {
-		fmt.Fprintf(&b, "Command references secret file(s) and is blocked by the nkt-cc-hooks secrets hook: %s. ",
+		fmt.Fprintf(&b, "Command reads or writes secrets and is blocked by the nkt-cc-hooks secrets hook: %s. ",
 			strings.Join(hits, ", "))
 	} else {
-		fmt.Fprintf(&b, "%s on a secret file is blocked by the nkt-cc-hooks secrets hook: %s. ",
+		fmt.Fprintf(&b, "%s on a secret is blocked by the nkt-cc-hooks secrets hook: %s. ",
 			in.ToolName, strings.Join(hits, ", "))
 	}
-	b.WriteString("Do not read or write .env files or sops keys; ask the user for the value you need.")
+	b.WriteString("Secrets are off limits: .env files, sops keys, credentials in the home directory " +
+		"(SSH and GPG private keys, cloud and CLI tokens, the keychain, browser and messenger data), " +
+		"directory trees that contain them, and printing a credential or a secret environment variable. " +
+		"Configs beside them stay open (~/.ssh/config, ~/.aws/config, ~/.gnupg/gpg.conf). A credential may " +
+		"be used without being printed: pass it straight to the command that needs it " +
+		"(NPM_TOKEN=\"$(gh auth token)\" yarn install, ... | docker login --password-stdin). " +
+		"To list environment variables, keep only the names (env | cut -d= -f1). " +
+		"If you need a secret value itself, ask the user for it, or ask them to run the command themselves.")
 	if len(cfg.allow) > 0 {
 		names := make([]string, 0, len(cfg.allow))
 		for n := range cfg.allow {

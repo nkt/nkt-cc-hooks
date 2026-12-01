@@ -6,7 +6,7 @@ hook is a subcommand:
 | hook | what it stops |
 |---|---|
 | [`wide-search`](#wide-search) | searches that sweep the whole disk or your home directory |
-| [`secrets`](#secrets) | reading or writing `.env` files and sops age keys, whichever tool the agent uses |
+| [`secrets`](#secrets) | reading or writing `.env` files, sops age keys and the credentials in your home directory, whichever tool the agent uses |
 
 Both run in a few milliseconds and read the hook payload on stdin. Shell commands are read with a
 real shell parser, [mvdan.cc/sh](https://github.com/mvdan/sh) — the one behind `shfmt` — so quoting,
@@ -224,11 +224,86 @@ To give worktrees their `.env` files without the agent naming them, list the fil
 [`.worktreeinclude`](https://code.claude.com/docs/en/worktrees) at the repository root; Claude Code
 copies them into every worktree it creates.
 
+### Secrets in the home directory
+
+The credentials that live outside any project are closed as well, for every tool. The rule is
+*material closed, configs open*: the agent can still edit `~/.ssh/config` or `~/.aws/config` when
+you ask it to, but not read the key or the token next to it.
+
+| closed | open beside it |
+|---|---|
+| everything in `~/.ssh` (key files are named freely) | `config`, `config.d/`, `*known_hosts*`, `*.pub` |
+| everything in `~/.gnupg` | `*.conf`, the public keyring, `trustdb.gpg`, `sshcontrol` |
+| `~/.aws/credentials`, `~/.aws/sso/cache`, `~/.aws/cli/cache` | `~/.aws/config` |
+| gcloud `credentials.db`, `access_tokens.db`, `application_default_credentials.json`, `legacy_credentials/`, `logs/` | `~/.config/gcloud/configurations` |
+| `~/.netrc`, `~/.git-credentials`, `~/.npmrc`, `~/.yarnrc.yml`, `~/.pypirc`, `~/.docker/config.json`, cargo, terraform and maven credentials | `~/.docker/daemon.json`, `~/.kube/config`, `~/.config/gh` |
+| CLI token stores: `~/.config/{op,1password,sops,github-copilot,glab-cli,context7,sanity,ralphex,mcp-gdrive}`, `~/.config/anthropic/credentials`, `~/.config/gcx/config.yaml`, `~/.codex/auth.json`, `~/.gemini/oauth_creds.json`, Telegram `*.session` files | every other `~/.config` directory |
+| `~/Library/Keychains`, `Cookies`, `Messages`, `Mail`, `Safari`; Telegram and 1Password group containers; Chrome, Arc, Firefox, Brave, Edge, Chromium and Vivaldi profiles | the rest of `~/Library` |
+
+The catalogue is `homeRules` in `homesecrets.go`; it is shaped by what one machine actually holds, so
+read it against yours. Paths are compared case-insensitively, as APFS does.
+
+A path is judged the way the file system would see it. `~`, `~user`, `$HOME`, `${HOME}`, variables
+the command assigns itself (`D=~/.ssh; cat $D/id_rsa`), the directory the command has `cd`d into by
+that point, `-C`, `..`, symlinks (a `keys -> ~/.ssh` link in the project) and unquoted globs
+(expanded on disk, without dotfiles unless the pattern starts with a dot: `cat ~/.ssh/*.pub` passes,
+`cat ~/.ssh/i*` does not) are all resolved first. Quoted text is not globbed, as in the shell, so
+`sqlite3 db "select count(*) …"` run from `~` is not a glob over your dotfiles. A name only known at
+run time inside a secret directory — `~/.ssh/$KEY`, `~/.ssh/$(…)` — counts as reaching into it.
+Scripts handed to `bash -c`, `zsh -lc` and `eval` are parsed and checked like the outer command.
+
+Three more ways to read a secret without naming it are closed:
+
+- **Reading a tree above one.** `Grep` on a path above a secret, `rg`/`ag`, `grep -r`, `find -exec`,
+  `tar`, `zip`, `rsync`, `scp`, `ditto` and `cp -r` on `~`, `~/.config`, `~/Library` or any other
+  directory that contains a secret. `rg foo ~/.config/zed` is fine; `rg foo ~/.config` is not.
+- **Printing a credential.** `security find-*-password -w|-g`, `security dump-keychain -d`,
+  `security export`, `gh auth token`, `gh auth status --show-token`, `gcloud auth print-*-token`,
+  `gcloud config config-helper`, `aws configure export-credentials`, `aws ecr get-login-password`,
+  `op read|inject|run|item get`, `git credential fill`, `docker-credential-* get`, `kubectl config
+  view --raw`, `chezmoi cat|execute-template`, `npm config get …authToken`.
+- **Printing the environment.** Bare `env`, `printenv`, `set`, `export`, `declare -x`, and any
+  variable whose name says it is a secret (`$GITHUB_TOKEN`, `${NPM_TOKEN}`, `printenv API_KEY`)
+  that the command does not set itself. Variables that hold a location rather than a secret
+  (`SSH_AUTH_SOCK`, `GOOGLE_APPLICATION_CREDENTIALS`, `*_FILE`, `*_PATH`) are not secrets.
+
+For the last two, what matters is where the value goes. It is refused when it would reach the
+agent: printed, written to a file, run as a command, handed to `echo`/`printf`/`sed`/an interpreter
+that prints it, or piped through filters that pass it on (`base64`, `jq`, `tee`, `pbcopy`). It
+passes when another command consumes it: assigned to a variable, passed as an argument
+(`NPM_GITHUB_TOKEN="$(gh auth token)" yarn install`, `curl -H "Authorization: Bearer $(gcloud auth
+print-access-token)"`, `git push https://x-access-token:$(gh auth token)@github.com/…`), fed through
+`<(…)`, or piped into a command that is not a filter (`aws ecr get-login-password | docker login
+--password-stdin`). A variable filled from a credential is a secret from then on, so `T=$(gh auth
+token); echo $T` is refused. An environment dump passes when the pipeline keeps only the names (`env
+| cut -d= -f1`, `env | grep -c X`, `sed 's/=.*//'`); tests only ask whether a secret is set and pass
+(`[ -n "$GITHUB_TOKEN" ]`, `${#TOKEN}`, `${TOKEN:+set}`). Where a consumed credential is *sent* is a
+question of exfiltration, which this hook does not answer.
+
+```
+cat ~/.ssh/id_ed25519                                  blocked
+cd ~/.ssh && cat hcloud                                blocked
+python3 -c "open('/Users/you/.netrc')"                 blocked
+rg token ~/.config                                     blocked
+security find-generic-password -s x -w | base64 -d     blocked
+T=$(gh auth token); echo $T                            blocked
+env | grep AGTERM                                      blocked
+
+cat ~/.ssh/config                                      allowed
+ls -la ~/.ssh                                          allowed
+rg foo ~/.config/zed                                   allowed
+NPM_GITHUB_TOKEN="$(gh auth token)" yarn install       allowed
+aws ecr get-login-password | docker login --password-stdin x   allowed
+env | cut -d= -f1                                      allowed
+[ -n "$GITHUB_TOKEN" ] && echo set                     allowed
+```
+
 ### Scope
 
 Like `wide-search`, a guardrail rather than a security boundary: it catches the agent naming a secret
-file, not a file read without being named — `grep -r TOKEN .`, a path in a variable, a script that
-opens it.
+or a command that prints one, not a secret read without a plain reading of the command showing it —
+`grep -r TOKEN .` inside a project, a path decoded or assembled at run time, a script that opens the
+file itself. Closing those takes an OS sandbox around the shell, which no `PreToolUse` hook can be.
 
 ## Checking against your own history
 

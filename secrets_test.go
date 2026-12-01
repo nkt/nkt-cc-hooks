@@ -88,7 +88,7 @@ func TestSecretsAllows(t *testing.T) {
 		{"process.env alone", bash(`rg -n "process.env" src`), strict},
 		{"dotenv package", bash("yarn add dotenv"), strict},
 		{"NODE_ENV", bash("NODE_ENV=production yarn build"), strict},
-		{"env command", bash("env | sort"), strict},
+		{"env as a wrapper", bash("env FOO=1 node x.js | sort"), strict},
 		{"envrc in bash", bash("direnv allow .envrc"), strict},
 		{"example in bash", bash("cp .env.example apps/web/.env.example"), strict},
 		{"ENV glob is not a file", bash(`rg "NODE_ENV.*" src`), strict},

@@ -21,7 +21,7 @@ const usage = `usage: nkt-cc-hooks <hook> [flags]
 
 hooks:
   wide-search                  refuse searches of /, the home directory or /Users
-  secrets [--allow NAME]...    refuse access to .env files and sops keys;
+  secrets [--allow NAME]...    refuse access to .env files, sops keys and home credentials;
                                --allow exempts an exact file name, e.g. .env.development
 `
 
